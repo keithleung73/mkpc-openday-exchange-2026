@@ -1,7 +1,7 @@
 {
   "name": "環球學習護照｜蓋印冒險",
   "short_name": "學習護照",
-  "description": "萬鈞伯裘書院開放日遊戲：由香港出發，收集已確定學生交流團電子蓋印。",
+  "description": "萬鈞伯裘書院開放日遊戲：由香港出發，規劃航線、打卡蓋印、完成任務。",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

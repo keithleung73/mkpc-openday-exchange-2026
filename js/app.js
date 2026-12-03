@@ -1,10 +1,13 @@
-/* 萬鈞伯裘書院開放日｜環球學習護照／蓋印冒險 */
+/* 萬鈞伯裘書院開放日｜環球學習護照／蓋印冒險（開放日精簡版桌遊） */
 (function () {
   "use strict";
 
   var DATA = window.MKPC_TOURS;
+  var BOARD = window.MKPC_BOARD;
+  var ENGINE = window.MKPC_ENGINE;
+  var C = BOARD.constants;
   var MUTE_KEY = "mkpc-openday-2026-mute";
-  var SESSION_KEY = "mkpc-openday-2026-session";
+  var SESSION_KEY = "mkpc-openday-2026-board-v2";
   var appEl = document.getElementById("app");
 
   var reduceMotion =
@@ -13,90 +16,116 @@
 
   var state = {
     screen: "home",
-    mode: "main",
-    collected: { main: [], it: [] },
-    quizzesDone: [],
-    currentId: null,
-    pickerIds: null,
-    pendingQuiz: null,
-    quizWrong: false,
-    lastChoice: null,
-    stampReady: false,
-    revisiting: false,
-    muted: true
+    muted: true,
+    game: null,
+    overlay: null,
+    toast: null,
+    toastTimer: null,
+    quizUntil: 0,
+    quizTimer: null,
+    feedback: null,
+    lastMissions: [],
+    peakNotice: null
   };
 
   try {
     var savedMute = localStorage.getItem(MUTE_KEY);
     if (savedMute === "0") state.muted = false;
     if (savedMute === "1") state.muted = true;
-  } catch (e) {}
+  } catch (err) {}
 
-  try {
-    var raw = sessionStorage.getItem(SESSION_KEY);
-    if (raw) {
-      var saved = JSON.parse(raw);
-      if (saved && saved.collected) {
-        state.collected.main = saved.collected.main || [];
-        state.collected.it = saved.collected.it || [];
-        state.quizzesDone = saved.quizzesDone || [];
-        state.mode = saved.mode || "main";
-        if (saved.screen && saved.screen !== "fly") state.screen = saved.screen;
-      }
-    }
-  } catch (e) {}
-
-  function persist() {
+  function persistMute() {
     try {
+      localStorage.setItem(MUTE_KEY, state.muted ? "1" : "0");
+    } catch (err) {}
+  }
+
+  function persistGame() {
+    try {
+      if (!state.game) {
+        sessionStorage.removeItem(SESSION_KEY);
+        return;
+      }
       sessionStorage.setItem(
         SESSION_KEY,
         JSON.stringify({
-          screen: state.screen === "fly" ? "board" : state.screen,
-          mode: state.mode,
-          collected: state.collected,
-          quizzesDone: state.quizzesDone
+          screen: state.screen,
+          game: ENGINE.serialize(state.game)
         })
       );
-    } catch (e) {}
+    } catch (err) {}
+  }
+
+  function restoreGame() {
     try {
-      localStorage.setItem(MUTE_KEY, state.muted ? "1" : "0");
-    } catch (e) {}
+      var raw = sessionStorage.getItem(SESSION_KEY);
+      if (!raw) return null;
+      var saved = JSON.parse(raw);
+      if (!saved || !saved.game) return null;
+      var game = saved.game;
+      ENGINE.attachRng(game);
+      return { screen: saved.screen || "play", game: game };
+    } catch (err) {
+      return null;
+    }
   }
 
-  function listFor(mode) {
-    return mode === "it" ? DATA.it : DATA.main;
+  function clearSession() {
+    try {
+      sessionStorage.removeItem(SESSION_KEY);
+    } catch (err) {}
   }
 
-  function findTour(id) {
-    var i, list;
-    list = DATA.main;
-    for (i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
-    list = DATA.it;
+  /* ---------- DOM ---------- */
+  function el(tag, attrs) {
+    var node = document.createElement(tag);
+    var k, i, kids, child;
+    attrs = attrs || {};
+    for (k in attrs) {
+      if (!Object.prototype.hasOwnProperty.call(attrs, k)) continue;
+      if (k === "class") node.className = attrs[k];
+      else if (k === "text") node.textContent = attrs[k];
+      else if (k === "style" && typeof attrs[k] === "object") {
+        for (i in attrs[k]) if (attrs[k][i] != null) node.style[i] = attrs[k][i];
+      } else if (k.slice(0, 2) === "on" && typeof attrs[k] === "function") {
+        node.addEventListener(k.slice(2).toLowerCase(), attrs[k]);
+      } else if (attrs[k] === true) node.setAttribute(k, "");
+      else if (attrs[k] === false || attrs[k] == null) continue;
+      else node.setAttribute(k, attrs[k]);
+    }
+    kids = Array.prototype.slice.call(arguments, 2);
+    for (i = 0; i < kids.length; i++) {
+      child = kids[i];
+      if (child == null || child === false) continue;
+      if (Array.isArray(child)) node.appendChild(el("span", {}, child));
+      else if (typeof child === "string" || typeof child === "number") {
+        node.appendChild(document.createTextNode(String(child)));
+      } else node.appendChild(child);
+    }
+    return node;
+  }
+
+  function allTours() {
+    return (DATA.main || []).concat(DATA.it || []);
+  }
+
+  function tourById(id) {
+    var list = allTours(), i;
     for (i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
     return null;
   }
 
-  function isCollected(id) {
-    return state.collected.main.indexOf(id) >= 0 || state.collected.it.indexOf(id) >= 0;
+  function toursFor(node) {
+    var out = [], i, t;
+    if (!node || !node.tourIds) return out;
+    for (i = 0; i < node.tourIds.length; i++) {
+      t = tourById(node.tourIds[i]);
+      if (t) out.push(t);
+    }
+    return out;
   }
 
-  function count(mode) {
-    return state.collected[mode].length;
-  }
-
-  function total(mode) {
-    return listFor(mode).length;
-  }
-
-  function allMainDone() {
-    return count("main") >= DATA.main.length;
-  }
-
-  function allItDone() {
-    return count("it") >= DATA.it.length;
-  }
-
-  /* ---------- Sound (Web Audio, no files) ---------- */
+  /* ---------- Sound ---------- */
   var audio = { ctx: null };
 
   function ensureAudio() {
@@ -129,9 +158,8 @@
     var ctx = ensureAudio();
     if (!ctx) return;
     var t = ctx.currentTime;
-    if (name === "tap") {
-      tone(720, t, 0.06, "triangle", 0.04);
-    } else if (name === "whoosh") {
+    if (name === "tap") tone(720, t, 0.06, "triangle", 0.04);
+    else if (name === "whoosh") {
       tone(420, t, 0.35, "sine", 0.05);
       tone(280, t + 0.12, 0.4, "triangle", 0.04);
     } else if (name === "stamp") {
@@ -139,222 +167,262 @@
       tone(160, t + 0.04, 0.12, "triangle", 0.05);
     } else if (name === "ok") {
       tone(523, t, 0.16, "sine", 0.07);
-      tone(659, t + 0.12, 0.18, "sine", 0.07);
-      tone(784, t + 0.24, 0.28, "sine", 0.08);
-    } else if (name === "hint") {
-      tone(300, t, 0.14, "sine", 0.05);
-    } else if (name === "complete") {
-      tone(523, t, 0.18, "sine", 0.07);
-      tone(659, t + 0.14, 0.18, "sine", 0.07);
-      tone(784, t + 0.28, 0.18, "sine", 0.08);
-      tone(1046, t + 0.44, 0.4, "sine", 0.08);
+      tone(659, t + 0.12, 0.2, "sine", 0.07);
+    } else if (name === "dice") {
+      tone(200, t, 0.08, "square", 0.04);
+      tone(280, t + 0.08, 0.08, "square", 0.04);
+      tone(360, t + 0.16, 0.1, "square", 0.05);
+    } else if (name === "bad") {
+      tone(220, t, 0.18, "triangle", 0.05);
     }
   }
 
   function toggleMute() {
     state.muted = !state.muted;
-    persist();
-    if (!state.muted) {
-      ensureAudio();
-      sfx("tap");
+    persistMute();
+    if (!state.muted) ensureAudio();
+    sfx("tap");
+    render();
+  }
+
+  /* ---------- Game flow helpers ---------- */
+  function showToast(text, ms) {
+    state.toast = text;
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(function () {
+      state.toast = null;
+      render();
+    }, ms || 2200);
+    render();
+  }
+
+  function handleResult(res, opts) {
+    opts = opts || {};
+    if (!res) return;
+    if (!res.ok && res.reason) {
+      showToast(res.reason);
+      return;
     }
-    var btn = document.getElementById("mute-btn");
-    if (btn) updateMuteBtn(btn);
+    if (res.missions && res.missions.length) {
+      state.lastMissions = res.missions;
+      var bits = res.missions.map(function (m) {
+        return "「" + m.title + "」+" + m.points + "分";
+      });
+      showToast("完成任務：" + bits.join("、"), 2600);
+      sfx("ok");
+    }
+    if (res.peakJustSet) {
+      var region = ENGINE.regionById(res.peakJustSet);
+      state.peakNotice = region ? region.name : res.peakJustSet;
+      showToast("旅遊旺季開始：而家係「" + state.peakNotice + "」。呢區打卡費用加倍，完成該區任務 +5 分。", 2800);
+    }
+    if (res.ended || (state.game && state.game.over)) {
+      clearQuizTimer();
+      state.screen = "complete";
+      state.overlay = null;
+      persistGame();
+      sfx("ok");
+      render();
+      return;
+    }
+    syncOverlayFromGame(opts);
+    persistGame();
+    render();
   }
 
-  function updateMuteBtn(btn) {
-    btn.textContent = state.muted ? "🔇 靜音" : "🔊 聲音開";
-    btn.setAttribute("aria-pressed", state.muted ? "true" : "false");
-    btn.setAttribute("aria-label", state.muted ? "而家靜音，撳呢度開聲音" : "而家有聲音，撳呢度靜音");
+  function syncOverlayFromGame(opts) {
+    var g = state.game;
+    if (!g) return;
+    if (g.phase === "gameover" || g.over) {
+      state.screen = "complete";
+      state.overlay = null;
+      return;
+    }
+    if (g.phase === "delay") {
+      state.overlay = { kind: "delay" };
+      return;
+    }
+    if (g.phase === "event" && g.pending) {
+      if (opts && opts.keepFeedback && state.overlay && state.overlay.kind === "quiz") return;
+      state.overlay = { kind: g.pending.type, pending: g.pending };
+      if (g.pending.type === "quiz") startQuizTimer();
+      return;
+    }
+    if (g.phase === "walking") {
+      state.overlay = state.overlay && state.overlay.kind === "dice" ? state.overlay : null;
+      return;
+    }
+    if (g.phase === "turn-start") {
+      if (!(opts && opts.keepMoveOverlay)) state.overlay = null;
+    }
   }
 
-  /* ---------- DOM helpers ---------- */
-  function el(tag, props) {
-    var node = document.createElement(tag);
-    var key, val;
-    props = props || {};
-    for (key in props) {
-      if (!Object.prototype.hasOwnProperty.call(props, key)) continue;
-      val = props[key];
-      if (key === "class") node.className = val;
-      else if (key === "text") node.textContent = val;
-      else if (key === "html") node.innerHTML = val;
-      else if (key === "style" && typeof val === "object") {
-        Object.assign(node.style, val);
-      } else if (key.slice(0, 2) === "on" && typeof val === "function") {
-        node.addEventListener(key.slice(2).toLowerCase(), val);
-      } else if (val === false || val == null) {
-        /* skip */
-      } else if (val === true) {
-        node.setAttribute(key, "");
-      } else {
-        node.setAttribute(key, String(val));
+  function clearQuizTimer() {
+    if (state.quizTimer) {
+      clearInterval(state.quizTimer);
+      state.quizTimer = null;
+    }
+    state.quizUntil = 0;
+  }
+
+  function quizTimerPct() {
+    if (!state.quizUntil) return 100;
+    var left = Math.max(0, state.quizUntil - Date.now());
+    return (left / (C.QUIZ_SECONDS * 1000)) * 100;
+  }
+
+  function startQuizTimer() {
+    if (state.quizUntil) return;
+    state.quizUntil = Date.now() + C.QUIZ_SECONDS * 1000;
+    if (state.quizTimer) clearInterval(state.quizTimer);
+    state.quizTimer = setInterval(function () {
+      if (!state.quizUntil) return;
+      var fill = document.getElementById("quiz-timer-fill");
+      if (fill) fill.style.width = quizTimerPct() + "%";
+      if (Date.now() >= state.quizUntil) {
+        clearQuizTimer();
+        if (state.game && state.game.pending && state.game.pending.type === "quiz") {
+          var res = ENGINE.resolveQuiz(state.game, "", true);
+          state.feedback = { type: "quiz", timedOut: true, correct: false, answer: res.answer, hint: res.hint };
+          sfx("bad");
+          setTimeout(function () {
+            state.feedback = null;
+            handleResult(res);
+          }, 1100);
+          render();
+        }
       }
+    }, 200);
+  }
+
+  function startNewGame(playerCount) {
+    clearQuizTimer();
+    state.game = ENGINE.createGame({ playerCount: playerCount });
+    state.screen = "play";
+    state.overlay = null;
+    state.feedback = null;
+    state.lastMissions = [];
+    persistGame();
+    sfx("ok");
+    render();
+  }
+
+  function replay() {
+    clearQuizTimer();
+    state.game = null;
+    state.screen = "home";
+    state.overlay = null;
+    state.feedback = null;
+    clearSession();
+    sfx("tap");
+    render();
+  }
+
+  function resume() {
+    var saved = restoreGame();
+    if (!saved) return;
+    state.game = saved.game;
+    state.screen = saved.game.over ? "complete" : "play";
+    syncOverlayFromGame();
+    render();
+  }
+
+  /* ---------- Actions ---------- */
+  function onRoll() {
+    if (!state.game) return;
+    sfx("dice");
+    var p = ENGINE.currentPlayer(state.game);
+    var hasStep = p.experience.indexOf("step2") >= 0;
+    if (hasStep) {
+      state.overlay = { kind: "use-step" };
+      render();
+      return;
     }
-    var i, child;
-    for (i = 2; i < arguments.length; i++) {
-      child = arguments[i];
-      if (child == null || child === false) continue;
-      if (typeof child === "string") node.appendChild(document.createTextNode(child));
-      else node.appendChild(child);
+    doRoll(false);
+  }
+
+  function doRoll(useStep) {
+    var res = ENGINE.beginLandMove(state.game, !!useStep);
+    if (!res.ok) {
+      showToast(res.reason || "而家唔可以擲骰。");
+      return;
     }
-    return node;
-  }
-
-  function planeSvg() {
-    var s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    s.setAttribute("viewBox", "0 0 64 64");
-    s.setAttribute("aria-hidden", "true");
-    s.innerHTML =
-      '<path fill="#E8C76B" stroke="#08101f" stroke-width="1.2" stroke-linejoin="round" d="M6 34 L44 24 L58 28 L46 36 L28 40 L24 54 L18 42 L6 34Z"/>' +
-      '<path fill="#08101f" d="M18 33 L40 26 L42 28 L22 36Z"/>';
-    return s;
-  }
-
-  function mapSvg() {
-    var s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    s.setAttribute("viewBox", "0 0 1000 620");
-    s.setAttribute("class", "map-svg");
-    s.setAttribute("preserveAspectRatio", "xMidYMid meet");
-    s.setAttribute("aria-hidden", "true");
-    var routes = collectedRoutePaths();
-    s.innerHTML =
-      '<defs>' +
-      '<radialGradient id="sea" cx="50%" cy="40%" r="70%">' +
-      '<stop offset="0%" stop-color="#1a2a66"/>' +
-      '<stop offset="100%" stop-color="#0a1230"/>' +
-      "</radialGradient>" +
-      '<linearGradient id="land" x1="0" y1="0" x2="0" y2="1">' +
-      '<stop offset="0%" stop-color="#2a3c74"/>' +
-      '<stop offset="100%" stop-color="#1b2a52"/>' +
-      "</linearGradient>" +
-      '<filter id="glow"><feGaussianBlur stdDeviation="3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>' +
-      "</defs>" +
-      '<rect width="1000" height="620" fill="url(#sea)"/>' +
-      '<g fill="none" stroke="rgba(232,199,107,0.12)" stroke-width="1">' +
-      '<ellipse cx="500" cy="310" rx="420" ry="210"/>' +
-      '<ellipse cx="500" cy="310" rx="300" ry="150"/>' +
-      '<ellipse cx="500" cy="310" rx="180" ry="90"/>' +
-      "</g>" +
-      /* USA schematic */
-      '<path fill="url(#land)" stroke="#E8C76B" stroke-width="1.2" stroke-opacity="0.45" d="M20 240 C60 220, 100 250, 105 310 C98 365, 50 375, 22 338 C8 300, 6 262, 20 240Z"/>' +
-      /* UK */
-      '<path fill="url(#land)" stroke="#E8C76B" stroke-width="1.2" stroke-opacity="0.45" d="M110 140 C145 128, 162 158, 154 200 C148 232, 122 238, 108 214 C94 186, 92 156, 110 140Z"/>' +
-      '<path fill="url(#land)" stroke="#E8C76B" stroke-width="1" stroke-opacity="0.35" d="M88 175 C102 170, 110 186, 104 200 C94 206, 84 192, 88 175Z"/>' +
-      /* Mainland */
-      '<path fill="url(#land)" stroke="#E8C76B" stroke-width="1.6" stroke-opacity="0.55" d="M430 200 C500 80, 650 70, 760 130 C790 160, 800 200, 790 250 C800 300, 820 360, 800 420 C780 500, 720 530, 650 540 C580 550, 520 520, 500 470 C470 430, 430 380, 420 320 C400 260, 400 230, 430 200Z"/>' +
-      /* Korea */
-      '<path fill="url(#land)" stroke="#E8C76B" stroke-width="1.2" stroke-opacity="0.5" d="M818 200 C844 198, 856 230, 846 265 C828 280, 806 250, 806 220 C806 205, 810 200, 818 200Z"/>' +
-      /* Japan */
-      '<path fill="url(#land)" stroke="#E8C76B" stroke-width="1.4" stroke-opacity="0.55" d="M878 198 C915 210, 948 262, 932 328 C918 368, 896 352, 882 300 C866 248, 862 210, 878 198Z"/>' +
-      '<circle cx="900" cy="168" r="16" fill="url(#land)" stroke="#E8C76B" stroke-width="1.1" stroke-opacity="0.5"/>' +
-      /* Taiwan */
-      '<path fill="url(#land)" stroke="#E8C76B" stroke-width="1.3" stroke-opacity="0.55" d="M800 430 C822 436, 828 474, 816 506 C800 516, 782 492, 788 452 C790 436, 794 428, 800 430Z"/>' +
-      /* Indonesia */
-      '<path fill="url(#land)" stroke="#E8C76B" stroke-width="1.2" stroke-opacity="0.45" d="M700 530 C770 518, 850 542, 910 562 C885 592, 800 602, 720 578 C688 560, 678 540, 700 530Z"/>' +
-      '<ellipse cx="650" cy="555" rx="28" ry="10" fill="url(#land)" stroke="#E8C76B" stroke-width="1" stroke-opacity="0.4"/>' +
-      routes +
-      '<text x="500" y="600" text-anchor="middle" fill="rgba(247,240,220,0.28)" font-size="16" font-family="sans-serif">The Sky is No Limit</text>';
-    return s;
-  }
-
-  function collectedRoutePaths() {
-    var origin = DATA.origin;
-    var list = listFor(state.mode);
-    var parts = [];
-    var i, t, x1, y1, x2, y2;
-    x1 = origin.x * 10;
-    y1 = origin.y * 6.2;
-    for (i = 0; i < list.length; i++) {
-      t = list[i];
-      if (!isCollected(t.id)) continue;
-      x2 = t.x * 10;
-      y2 = t.y * 6.2;
-      parts.push(
-        '<path d="M' +
-          x1 +
-          " " +
-          y1 +
-          " Q " +
-          (x1 + x2) / 2 +
-          " " +
-          (Math.min(y1, y2) - 40) +
-          " " +
-          x2 +
-          " " +
-          y2 +
-          '" fill="none" stroke="#FFD700" stroke-width="2.4" stroke-dasharray="7 6" opacity="0.85" filter="url(#glow)"/>'
-      );
-    }
-    return parts.join("");
-  }
-
-  function uniquePins(list) {
-    var map = {};
-    var out = [];
-    var i, t, key;
-    for (i = 0; i < list.length; i++) {
-      t = list[i];
-      key = t.x + "," + t.y;
-      if (!map[key]) {
-        map[key] = { x: t.x, y: t.y, tours: [], label: t.cardLabel };
-        out.push(map[key]);
+    state.overlay = { kind: "dice", dice: res.dice, steps: res.steps, usedCard: res.usedCard };
+    persistGame();
+    render();
+    var wait = reduceMotion ? 200 : 900;
+    setTimeout(function () {
+      if (state.overlay && state.overlay.kind === "dice") {
+        state.overlay = null;
+        render();
       }
-      map[key].tours.push(t);
-      if (map[key].tours.length > 1) {
-        map[key].label = t.city;
-        if (t.city === "印尼") map[key].label = "印尼";
-        if (t.city === "深圳") map[key].label = "深圳";
-        if (t.city === "廣州" || t.city === "廣州增城") map[key].label = "廣州";
-      }
-    }
-    return out;
+    }, wait);
   }
 
-  function pinStatus(tours) {
-    var done = 0;
-    var i;
-    for (i = 0; i < tours.length; i++) if (isCollected(tours[i].id)) done++;
-    if (done === tours.length) return "done";
-    if (done > 0) return "open";
-    return "open";
+  function onTapPin(id) {
+    if (!state.game || state.game.phase !== "walking") return;
+    sfx("tap");
+    var res = ENGINE.takeLandStep(state.game, id);
+    handleResult(res);
   }
 
-  /* ---------- Screens ---------- */
+  function onFlyOpen() {
+    if (!state.game) return;
+    sfx("tap");
+    state.overlay = { kind: "fly-pick" };
+    render();
+  }
+
+  function onFlyTo(destId, payWith) {
+    state.overlay = { kind: "fly", destId: destId, emergency: false };
+    render();
+    sfx("whoosh");
+    var wait = reduceMotion ? 150 : 1050;
+    setTimeout(function () {
+      var res = ENGINE.beginFlight(state.game, destId, payWith);
+      handleResult(res);
+    }, wait);
+  }
+
+  function onEmergency() {
+    state.overlay = { kind: "fly", destId: "hongkong", emergency: true };
+    render();
+    sfx("whoosh");
+    var wait = reduceMotion ? 150 : 1050;
+    setTimeout(function () {
+      var res = ENGINE.emergencyReturn(state.game);
+      handleResult(res);
+    }, wait);
+  }
+
+  /* ---------- Render pieces ---------- */
   function muteButton() {
-    var btn = el("button", {
-      class: "mute-btn",
-      id: "mute-btn",
-      type: "button"
-    });
-    updateMuteBtn(btn);
-    btn.addEventListener("click", function (ev) {
-      ev.stopPropagation();
-      toggleMute();
-    });
-    return btn;
-  }
-
-
-  function arrivalText(tour) {
-    var wrap = el("div");
-    var parts = String(tour.blurb).split("。").filter(function (s) { return s.trim(); });
-    if (parts.length >= 2) {
-      wrap.appendChild(el("p", { class: "arrival-blurb", text: parts.slice(0, -1).join("。") + "。" }));
-      wrap.appendChild(el("p", { class: "arrival-place", text: parts[parts.length - 1].trim() + "。" }));
-    } else {
-      wrap.appendChild(el("p", { class: "arrival-blurb", text: tour.blurb }));
-    }
-    return wrap;
+    return el(
+      "button",
+      {
+        class: "mute-btn",
+        type: "button",
+        id: "btn-mute",
+        "aria-pressed": state.muted ? "true" : "false",
+        "aria-label": state.muted ? "而家靜音，撳呢度開聲" : "而家有聲，撳呢度靜音",
+        onClick: toggleMute
+      },
+      state.muted ? "靜音" : "開聲"
+    );
   }
 
   function renderHome() {
+    var saved = restoreGame();
+    var hasSave = saved && saved.game && !saved.game.over;
     return el(
       "section",
       { class: "screen screen-home", id: "screen-home", "aria-label": "開始畫面" },
       el(
         "div",
         { class: "home-inner" },
+        el(
+          "div",
+          { class: "home-brand" },
         el("img", {
           class: "hero-logo",
           src: "./assets/school-logo.png",
@@ -367,656 +435,961 @@
         el("p", { class: "theme-line", text: DATA.theme }),
         el("h1", { class: "game-title", text: "環球學習護照" }),
         el("p", { class: "game-sub", text: "蓋印冒險" }),
-        el("p", { class: "invite", text: "由香港出發，去收集學生交流團電子蓋印啦！大約兩至五分鐘就玩得完。" }),
         el(
-          "button",
-          { class: "btn btn-primary", type: "button", id: "btn-start" },
-          "開始出發"
+          "p",
+          { class: "invite", text: "由香港出發，規劃航線、完成打卡任務、管理旅遊基金。大約五至八分鐘，適合小四至小六即場玩。" }
+        )
         ),
-        el("p", { class: "home-note", text: "集滿 13 個學生交流團蓋印之後，帶完成畫面去攤位，請老師蓋一個實體印。" }),
+        el(
+          "div",
+          { class: "home-actions" },
+        el(
+          "div",
+          { class: "mode-row" },
+          el(
+            "button",
+            { class: "mode-btn", type: "button", id: "btn-start-1", onClick: function () { startNewGame(1); } },
+            el("span", { class: "mode-title", text: "1 人出發" }),
+            el("span", { class: "mode-desc", text: "自己規劃航線同打卡" })
+          ),
+          el(
+            "button",
+            { class: "mode-btn", type: "button", id: "btn-start-2", onClick: function () { startNewGame(2); } },
+            el("span", { class: "mode-title", text: "2 人熱座" }),
+            el("span", { class: "mode-desc", text: "同一部 iPad 輪流玩" })
+          )
+        ),
+        hasSave
+          ? el(
+              "div",
+              { class: "btn-row" },
+              el("button", { class: "btn btn-ghost", type: "button", id: "btn-resume", onClick: resume }, "繼續未完成嘅旅程")
+            )
+          : null,
+        el(
+          "div",
+          { class: "rules-box" },
+          el("h2", { text: "點樣玩" }),
+          el(
+            "ul",
+            {},
+            el("li", { text: "每回合揀陸上／短途擲骰，或者喺機場付 300 元／用機票坐長途航班。" }),
+            el("li", { text: "喺特色城市花 200 元深度遊打卡，收集地區護照印章（同區只計一次）。" }),
+            el("li", { text: "隨時持有 3 張任務卡，達成就自動計分同補新卡。" }),
+            el("li", { text: "集齊 3 個所需地區印章並返回香港，或者玩滿 8 個回合，就會結算。" })
+          )
+        ),
+        el("p", { class: "home-note", text: "玩完之後，請帶住完成畫面去攤位，請老師蓋一個實體印。下一位小朋友開始前，請職員撳「再玩一次」。" }),
         el("p", { class: "home-booth", text: DATA.booth })
+        )
       )
     );
   }
 
-  function renderBoard() {
-    var mode = state.mode;
-    var list = listFor(mode);
-    var done = count(mode);
-    var max = total(mode);
-    var title = mode === "it" ? "比賽／展覽蓋印" : "環球學習護照";
-    var section = mode === "it" ? "比賽／展覽（加碼）" : "學生交流團";
-    var hint = mode === "it" ? "想去邊度就點一下" : "由香港出發，點選一個地方起飛";
+  function regionName(id) {
+    var r = ENGINE.regionById(id);
+    return r ? r.name : id;
+  }
+
+  function renderStamps(player) {
+    var row = el("div", { class: "stamp-row", "aria-label": "護照印章" });
+    var ids = [];
+    var k, r;
+    for (k in BOARD.regions) ids.push(k);
+    ids.sort(function (a, b) {
+      var ra = BOARD.regions[a], rb = BOARD.regions[b];
+      if (ra.required !== rb.required) return ra.required ? -1 : 1;
+      return 0;
+    });
+    for (k = 0; k < ids.length; k++) {
+      r = BOARD.regions[ids[k]];
+      if (!r.required && !player.stamps[r.id]) continue;
+      row.appendChild(
+        el("span", {
+          class: "stamp-dot" + (player.stamps[r.id] ? " is-on" : "") + (r.required ? "" : " is-opt"),
+          text: r.name
+        })
+      );
+    }
+    return row;
+  }
+
+  function renderExp(player) {
+    var row = el("div", { class: "exp-row" });
+    var i, ex;
+    if (!player.experience.length) {
+      if (player.tickets > 0) {
+        row.appendChild(el("span", { class: "exp-pill", text: "機票 ×" + player.tickets }));
+      }
+      return row;
+    }
+    if (player.tickets > 0) row.appendChild(el("span", { class: "exp-pill", text: "機票 ×" + player.tickets }));
+    for (i = 0; i < player.experience.length; i++) {
+      ex = ENGINE.expById(player.experience[i]);
+      row.appendChild(el("span", { class: "exp-pill", text: ex ? ex.name : player.experience[i] }));
+    }
+    return row;
+  }
+
+  function typeClass(node) {
+    if (node.isStart) return "is-start is-airport";
+    if (node.type === "city" && node.airport) return "is-city is-airport";
+    if (node.type === "city") return "is-city";
+    if (node.type === "food") return "is-food";
+    if (node.type === "quiz") return "is-quiz";
+    if (node.type === "event") return "is-event";
+    if (node.type === "transit") return "is-transit";
+    if (node.airport) return "is-airport";
+    return "";
+  }
+
+  function edgeLine(a, b, dashed) {
+    var na = ENGINE.nodeById(a), nb = ENGINE.nodeById(b);
+    if (!na || !nb) return null;
+    return el("line", {
+      x1: String(na.x),
+      y1: String(na.y),
+      x2: String(nb.x),
+      y2: String(nb.y),
+      stroke: dashed ? "rgba(111,208,214,0.55)" : "rgba(232,199,107,0.55)",
+      "stroke-width": dashed ? "0.45" : "0.55",
+      "stroke-dasharray": dashed ? "1.2 1" : null,
+      "stroke-linecap": "round"
+    });
+  }
+
+  function renderMap(game) {
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "map-svg");
+    svg.setAttribute("viewBox", "0 0 100 100");
+    svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+    svg.setAttribute("aria-hidden", "true");
+    var i, e, line;
+    function add(elLine) {
+      if (!elLine) return;
+      var n = document.createElementNS("http://www.w3.org/2000/svg", "line");
+      var k;
+      for (k = 0; k < elLine.attributes.length; k++) {
+        n.setAttribute(elLine.attributes[k].name, elLine.attributes[k].value);
+      }
+      svg.appendChild(n);
+    }
+    /* land blobs (示意，不是精確地理) */
+    var blobs = [
+      "M 36 8 C 58 2, 88 8, 96 28 C 99 48, 86 70, 70 78 C 58 88, 42 86, 38 70 C 32 50, 28 20, 36 8 Z",
+      "M 2 16 C 16 10, 22 20, 18 32 C 10 38, 2 30, 2 16 Z",
+      "M 2 42 C 16 38, 20 52, 12 58 C 4 60, 0 50, 2 42 Z",
+      "M 64 84 C 78 82, 90 92, 84 98 C 70 99, 60 90, 64 84 Z"
+    ];
+    for (i = 0; i < blobs.length; i++) {
+      var p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      p.setAttribute("d", blobs[i]);
+      p.setAttribute("fill", "rgba(80, 120, 150, 0.16)");
+      p.setAttribute("stroke", "rgba(232,199,107,0.12)");
+      p.setAttribute("stroke-width", "0.3");
+      svg.appendChild(p);
+    }
+    for (i = 0; i < BOARD.landEdges.length; i++) {
+      e = BOARD.landEdges[i];
+      line = edgeLine(e[0], e[1], false);
+      add(line);
+    }
+    for (i = 0; i < BOARD.airEdges.length; i++) {
+      e = BOARD.airEdges[i];
+      line = edgeLine(e[0], e[1], true);
+      add(line);
+    }
+
+    var panel = el("div", { class: "map-panel", "aria-label": "示意地圖" });
+    panel.appendChild(svg);
+    panel.appendChild(el("div", { class: "map-caption", text: "示意地圖" }));
+    panel.appendChild(el("div", { class: "map-hint", text: "示意地圖，位置只係大約" }));
 
     var pins = el("div", { class: "pins" });
-    pins.appendChild(
-      el(
-        "div",
-        {
-          class: "pin pin-home",
-          style: { left: DATA.origin.x + "%", top: DATA.origin.y + "%" },
-          "aria-label": "香港出發點"
-        },
-        el("span", { class: "pin-dot" }),
-        el("span", { class: "pin-label", text: "香港出發" })
-      )
-    );
-    uniquePins(list).forEach(function (pin) {
-      var status = pinStatus(pin.tours);
-      var allDone = pin.tours.every(function (t) {
-        return isCollected(t.id);
-      });
-      var btn = el(
-        "button",
-        {
-          class: "pin" + (allDone ? " is-done" : " is-open"),
-          type: "button",
-          style: { left: pin.x + "%", top: pin.y + "%" },
-          "data-pin": pin.tours.map(function (t) {
-            return t.id;
-          }).join(","),
-          "aria-label": pin.label + (allDone ? "，已蓋印" : "，出發")
-        },
-        el("span", { class: "pin-dot" }),
-        el("span", { class: "pin-label", text: pin.label })
-      );
-      pins.appendChild(btn);
-    });
-
-    var grid = el("div", { class: "card-grid", id: "card-grid" });
-    list.forEach(function (t, idx) {
-      var got = isCollected(t.id);
-      var card = el(
-        "button",
-        {
-          class: "dest-card" + (got ? " is-done" : ""),
-          type: "button",
-          "data-id": t.id,
-          "aria-label": t.officialName + (got ? "，已蓋印" : "，出發")
-        },
-        el("span", { class: "num", text: String(idx + 1).padStart(2, "0") }),
-        el("span", { class: "city", text: t.cardLabel }),
-        el("span", { class: "official", text: t.officialName }),
-        el(
-          "span",
-          { class: "meta", text: t.dateFull + (t.kind ? " · " + t.kind : "") + (t.monthTag ? " · " + t.monthTag : "") }
-        ),
-        el("span", { class: "cta", text: got ? "已蓋印" : "點擊出發" }),
-        got ? el("span", { class: "stamp-badge", text: "已蓋印" }) : null
-      );
-      grid.appendChild(card);
-    });
-
-    var bar = el("div", { class: "progress-bar", "aria-hidden": "true" }, el("span"));
-    bar.firstChild.style.width = Math.round((done / max) * 100) + "%";
-
-    return el(
-      "section",
-      { class: "screen screen-board", id: "screen-board", "aria-label": "護照地圖" },
-      el(
-        "header",
-        { class: "topbar" },
-        el("img", {
-          class: "topbar-logo",
-          src: "./assets/school-logo.png",
-          width: "44",
-          height: "44",
-          alt: ""
-        }),
-        el("h1", { text: title }),
-        el(
-          "div",
-          { class: "progress-wrap" },
-          el("div", { class: "progress-label", text: mode === "it" ? "加碼蓋印" : "交流團蓋印" }),
-          el("div", { class: "progress-count", id: "progress-count", text: done + " / " + max }),
-          bar
-        )
-      ),
-      el(
-        "div",
-        { class: "board-body" },
-        el(
-          "div",
-          { class: "map-panel", id: "map-panel" },
-          el("div", { class: "map-caption", text: "由香港出發 · " + DATA.theme }),
-          mapSvg(),
-          pins,
-          el("div", { class: "map-hint", text: "示意地圖，位置只係大約" })
-        ),
-        el(
-          "div",
-          { class: "cards-panel" },
-          el(
-            "div",
-            { class: "section-head" },
-            el("h2", { text: section }),
-            el("p", { text: hint })
-          ),
-          grid
-        )
-      )
-    );
-  }
-
-  function renderFly(tour) {
-    return el(
-      "div",
-      { class: "overlay overlay-fly", id: "overlay-fly", role: "dialog", "aria-live": "polite", "aria-label": "飛行中" },
-      el("div", { class: "fly-sky" }),
-      el("div", { class: "plane", id: "plane" }, planeSvg()),
-      el(
-        "div",
-        { class: "fly-banner" },
-        el("p", { class: "kicker", text: "飛行中" }),
-        el("h2", { text: tour.cardLabel })
-      )
-    );
-  }
-
-  function sealEl(tour, inked, pre) {
-    return el(
-      "div",
-      {
-        class: "seal" + (pre ? " pre-inked" : "") + (inked ? " is-inked" : ""),
-        "aria-hidden": inked || pre ? "false" : "true"
-      },
-      el("div", { class: "seal-school", text: "萬鈞伯裘" }),
-      el("div", { class: "seal-city", text: tour.stampLabel }),
-      el("div", { class: "seal-year", text: String(tour.year) })
-    );
-  }
-
-  function renderArrival(tour, already) {
-    var inked = already || state.stampReady;
-    var card = el(
-      "div",
-      { class: "arrival-card", id: "arrival-card" },
-      el("p", { class: "kicker", text: already ? "已到過呢度" : "你到達啦！" }),
-      el("h2", { text: tour.officialName }),
-      el("p", { class: "arrival-date", text: tour.dateFull + (tour.kind ? " · " + tour.kind : "") + (tour.monthTag ? " · " + tour.monthTag : "") }),
-      el("div", { class: "seal-stage", id: "seal-stage" }, sealEl(tour, inked && !already, already)),
-      arrivalText(tour),
-      el(
-        "button",
-        {
-          class: "btn btn-primary",
-          type: "button",
-          id: "btn-continue",
-          disabled: inked || already ? false : true
-        },
-        already ? "返回護照" : "繼續"
-      )
-    );
-    return el(
-      "div",
-      { class: "overlay", id: "overlay-arrive", role: "dialog", "aria-modal": "true", "aria-label": "到達" },
-      card
-    );
-  }
-
-  function renderPicker(tours) {
-    var city = tours[0].city;
-    var box = el("div", { class: "picker-card", id: "picker-card" });
-    box.appendChild(el("p", { class: "kicker", text: "選擇行程" }));
-    box.appendChild(el("h2", { text: city + "有超過一個活動" }));
-    box.appendChild(el("p", { text: "你想先去邊一個？" }));
-    tours.forEach(function (t) {
-      var got = isCollected(t.id);
-      box.appendChild(
+    var walking = game.phase === "walking";
+    var current = ENGINE.currentPlayer(game);
+    var targets = walking ? ENGINE.landNeighbors(current.node) : [];
+    var node, cls, stamped, here;
+    for (i = 0; i < BOARD.nodes.length; i++) {
+      node = BOARD.nodes[i];
+      stamped = !!(current.checkedIn[node.id]);
+      here = current.node === node.id;
+      cls = "pin " + typeClass(node);
+      if (stamped) cls += " is-stamped";
+      if (here) cls += " is-here";
+      if (walking && targets.indexOf(node.id) >= 0) cls += " is-target";
+      if (node.optional) cls += " is-optional";
+      pins.appendChild(
         el(
           "button",
           {
-            class: "choice-btn",
+            class: cls,
             type: "button",
-            "data-id": t.id,
-            style: { marginTop: "0", width: "100%" }
+            style: { left: node.x + "%", top: node.y + "%" },
+            "data-id": node.id,
+            "aria-label": node.name + (walking && targets.indexOf(node.id) >= 0 ? "，可以行去呢度" : ""),
+            disabled: walking && targets.indexOf(node.id) < 0 ? true : null,
+            onClick: (function (id) {
+              return function () { onTapPin(id); };
+            })(node.id)
           },
-          t.officialName + (t.monthTag ? "（" + t.monthTag + "）" : "") + (got ? "  ✓ 已蓋印" : "")
+          el("span", { class: "pin-dot" }),
+          el("span", { class: "pin-label", text: node.short || node.name })
         )
       );
-    });
-    box.appendChild(
-      el("button", { class: "btn btn-ghost", type: "button", id: "btn-picker-back", style: { marginTop: "14px", width: "100%" } }, "返回")
-    );
-    return el(
-      "div",
-      { class: "overlay", id: "overlay-picker", role: "dialog", "aria-modal": "true", "aria-label": "選擇行程" },
-      box
-    );
-  }
-
-  function renderQuiz(tour, quiz) {
-    var hintText = "";
-    var hintClass = "quiz-hint";
-    if (state.quizWrong) {
-      hintText = "再試一次啦！提示：" + quiz.hint;
     }
-    if (state.lastChoice && state.lastChoice === quiz.answer) {
-      hintText = "答得啱！";
-      hintClass = "quiz-hint is-ok";
-    }
-    var choices = el("div", { class: "choices" });
-    quiz.options.forEach(function (opt) {
-      var cls = "choice-btn";
-      if (state.lastChoice === opt && opt === quiz.answer) cls += " is-right";
-      if (state.lastChoice === opt && opt !== quiz.answer) cls += " is-wrong";
-      choices.appendChild(
-        el("button", { class: cls, type: "button", "data-choice": opt }, opt)
-      );
-    });
-    var cont = null;
-    if (state.lastChoice === quiz.answer) {
-      cont = el("button", { class: "btn btn-primary", type: "button", id: "btn-quiz-ok" }, "繼續");
-    }
-    return el(
-      "div",
-      { class: "overlay", id: "overlay-quiz", role: "dialog", "aria-modal": "true", "aria-label": "小問題" },
-      el(
-        "div",
-        { class: "quiz-card" },
-        el("p", { class: "kicker", text: "小問題" }),
-        el("h2", { text: "好淺嘅一題" }),
-        el("p", { class: "quiz-q", text: quiz.q }),
-        choices,
-        el("p", { class: hintClass, id: "quiz-hint", text: hintText }),
-        cont
-      )
-    );
-  }
+    panel.appendChild(pins);
 
-  function miniSeal(tour) {
-    return el("div", { class: "mini-seal" }, el("span", { text: tour.stampLabel }));
-  }
-
-  function renderComplete(kind) {
-    var mainDone = kind === "main" || kind === "both";
-    var itDone = kind === "it" || kind === "both";
-    var title = mainDone ? "護照集滿！" : "加碼蓋印集滿！";
-    var lead = mainDone
-      ? "恭喜你！你已經收集晒 13 個學生交流團蓋印。"
-      : "恭喜你！比賽／展覽加碼蓋印都集齊啦。";
-    if (kind === "both") {
-      title = "護照同加碼蓋印都集滿！";
-      lead = "恭喜你！13 個學生交流團蓋印，同埋 7 個比賽／展覽蓋印，全部都收集到啦。";
-    }
-    var sheet = el("div", { class: "stamp-sheet", "aria-label": "已收集蓋印" });
-    var list = mainDone ? DATA.main : DATA.it;
-    if (kind === "both") list = DATA.main.concat(DATA.it);
-    list.forEach(function (t) {
-      sheet.appendChild(miniSeal(t));
-    });
-    if (kind === "both") sheet.style.gridTemplateColumns = "repeat(5, minmax(0, 1fr))";
-
-    var buttons = el("div", { class: "btn-row" });
-    if (mainDone && !allItDone()) {
-      buttons.appendChild(
-        el("button", { class: "btn btn-primary", type: "button", id: "btn-bonus", style: { marginTop: "0" } }, "繼續收集比賽／展覽蓋印")
+    var tokens = el("div", { class: "tokens" });
+    for (i = 0; i < game.players.length; i++) {
+      node = ENGINE.nodeById(game.players[i].node);
+      if (!node) continue;
+      var offset = 0;
+      if (game.playerCount === 2 && game.players[0].node === game.players[1].node) {
+        offset = i === 0 ? -1.6 : 1.6;
+      }
+      tokens.appendChild(
+        el("div", {
+          class: "token token-p" + (i + 1),
+          style: { left: node.x + offset + "%", top: node.y + 1.2 + "%" },
+          text: i === 0 ? "A" : "B",
+          "aria-label": game.players[i].name + "喺" + node.name
+        })
       );
     }
-    buttons.appendChild(
-      el("button", { class: "btn btn-ghost", type: "button", id: "btn-replay", style: { marginTop: "0", minWidth: "200px" } }, "再玩一次")
-    );
+    panel.appendChild(tokens);
+    return panel;
+  }
 
-    var confetti = el("div", { class: "confetti", "aria-hidden": "true" });
-    if (!reduceMotion) {
-      var i, colors;
-      colors = ["#E8C76B", "#FFD700", "#FFECB0", "#B89234", "#f7f0dc", "#8b1c28"];
-      for (i = 0; i < 28; i++) {
-        confetti.appendChild(
-          el("i", {
-            style: {
-              left: Math.random() * 100 + "%",
-              background: colors[i % colors.length],
-              animationDelay: (Math.random() * 0.8).toFixed(2) + "s",
-              animationDuration: (2 + Math.random() * 1.4).toFixed(2) + "s",
-              transform: "rotate(" + Math.floor(Math.random() * 180) + "deg)"
-            }
-          })
+  function renderMissions(player) {
+    var row = el("div", { class: "mission-row", "aria-label": "任務卡" });
+    var i, m;
+    for (i = 0; i < player.missions.length; i++) {
+      m = ENGINE.missionById(player.missions[i]);
+      if (!m) continue;
+      row.appendChild(
+        el(
+          "article",
+          { class: "mission-card" },
+          el("div", { class: "pts", text: m.points + " 分" }),
+          el("h3", { text: m.title }),
+          el("p", { text: m.text })
+        )
+      );
+    }
+    return row;
+  }
+
+  function renderPlay() {
+    var game = state.game;
+    var p = ENGINE.currentPlayer(game);
+    var node = ENGINE.nodeById(p.node);
+    var peak = game.peakRegion ? regionName(game.peakRegion) : "未開始";
+    var round = Math.min(C.MAX_ROUNDS, p.turnsTaken + (game.over ? 0 : 1));
+    var bannerCls = "turn-banner" + (game.current === 1 ? " is-p2" : "");
+    var actions = el("div", { class: "action-bar" });
+
+    if (game.phase === "walking") {
+      actions.appendChild(
+        el("div", { class: "walk-hint", text: "仲有 " + game.walk.stepsLeft + " 步，請喺地圖點選相連地點。" })
+      );
+    } else if (game.phase === "turn-start") {
+      if (ENGINE.canLandMove(game)) {
+        actions.appendChild(
+          el("button", { class: "btn btn-primary", type: "button", id: "btn-roll", onClick: onRoll }, "陸上／短途　擲骰")
+        );
+      }
+      if (ENGINE.canFly(game)) {
+        actions.appendChild(
+          el("button", { class: "btn btn-ghost", type: "button", id: "btn-fly", onClick: onFlyOpen }, "長途航班")
+        );
+      }
+      if (ENGINE.canEmergencyReturn(game)) {
+        actions.appendChild(
+          el("button", { class: "btn btn-ghost", type: "button", id: "btn-emergency", onClick: onEmergency }, "緊急回港")
         );
       }
     }
 
     return el(
-      "div",
-      { class: "overlay complete-wrap", id: "overlay-complete", role: "dialog", "aria-modal": "true", "aria-label": "完成" },
-      confetti,
+      "section",
+      { class: "screen screen-play", id: "screen-play", "aria-label": "遊戲地圖" },
       el(
-        "div",
-        { class: "complete-card" },
-        el("img", {
-          src: "./assets/school-logo.png",
-          alt: "",
-          width: "86",
-          height: "74",
-          class: "complete-logo",
-          style: { margin: "0 auto 4px", width: "72px" }
-        }),
-        el("h2", { class: "congrats", text: title }),
-        el("p", { class: "complete-lead", text: lead }),
-        sheet,
+        "header",
+        { class: "topbar" },
+        el("img", { class: "topbar-logo", src: "./assets/school-logo.png", width: "42", height: "42", alt: "萬鈞伯裘書院校徽" }),
+        el("h1", { text: "環球學習護照｜蓋印冒險" }),
         el(
           "div",
-          { class: "booth-callout" },
-          "帶呢個畫面去攤位，請老師蓋一個實體印",
-          el("small", { text: DATA.booth })
-        ),
-        buttons
+          { class: "topbar-meta" },
+          el("span", { class: "chip", text: "回合 " + round + "／" + C.MAX_ROUNDS }),
+          el("span", { class: "chip chip-peak", text: "旺季：" + peak })
+        )
+      ),
+      el(
+        "div",
+        { class: bannerCls },
+        el("div", { class: "who", text: game.playerCount === 1 ? "旅客 A 出發中" : "而家輪到　" + p.name }),
+        el("div", { class: "stat" }, "位置：", el("strong", { text: node ? node.name : "" })),
+        el("div", { class: "stat" }, "基金：", el("strong", { text: String(p.fund) + " 元" })),
+        renderStamps(p),
+        renderExp(p)
+      ),
+      el(
+        "div",
+        { class: "play-body" },
+        renderMap(game),
+        el("div", { class: "side-panel" }, renderMissions(p), actions)
       )
     );
   }
 
-  /* ---------- Navigation / game flow ---------- */
-  function collect(id) {
-    var tour = findTour(id);
-    if (!tour) return;
-    var mode = DATA.it.some(function (t) { return t.id === id; }) ? "it" : "main";
-    if (state.collected[mode].indexOf(id) < 0) {
-      state.collected[mode].push(id);
-      persist();
-    }
+  function planeSvg() {
+    var wrap = el("div", { class: "plane", "aria-hidden": "true" });
+    wrap.innerHTML =
+      '<svg viewBox="0 0 64 64" width="88" height="88"><path fill="#ffd700" d="M62 32 L38 36 L26 54 L20 52 L28 36 L4 30 L8 24 L28 28 L40 10 L46 14 L38 28 Z"/></svg>';
+    return wrap;
   }
 
-  function afterStampContinue(tour) {
-    if (tour.quiz && state.quizzesDone.indexOf(tour.id) < 0) {
-      state.pendingQuiz = tour;
-      state.quizWrong = false;
-      state.lastChoice = null;
-      state.screen = "quiz";
-      persist();
-      render();
-      return;
+  function officialBlock(node) {
+    var tours = toursFor(node);
+    var box = el("div", { class: "tour-list" });
+    var i, t;
+    if (node.extraNote) box.appendChild(el("p", { text: node.extraNote }));
+    for (i = 0; i < tours.length; i++) {
+      t = tours[i];
+      box.appendChild(el("p", { text: "「" + t.officialName + "」　" + (t.dateFull || "") }));
+      if (t.blurb) box.appendChild(el("p", { text: t.blurb }));
     }
-    goBoardOrComplete();
+    if (!tours.length && node.blurb) box.appendChild(el("p", { text: node.blurb }));
+    return box;
   }
 
-  function goBoardOrComplete() {
-    if (state.mode === "main" && allMainDone()) {
-      state.screen = "complete";
-      persist();
-      render();
-      sfx("complete");
-      return;
-    }
-    if (state.mode === "it" && allItDone()) {
-      state.screen = "complete";
-      persist();
-      render();
-      sfx("complete");
-      return;
-    }
-    state.screen = "board";
-    state.currentId = null;
-    persist();
-    render();
-  }
+  function renderOverlay() {
+    var ov = state.overlay;
+    if (!ov || !state.game) return null;
+    var g = state.game;
+    var p = ENGINE.currentPlayer(g);
+    var node, dest, ev, quiz, cost, canPay;
 
-  function startFly(id) {
-    var tour = findTour(id);
-    if (!tour) return;
-    if (isCollected(id)) {
-      state.currentId = id;
-      state.stampReady = true;
-      state.revisiting = true;
-      state.screen = "arrive";
-      persist();
-      render();
-      return;
+    if (ov.kind === "dice") {
+      return el(
+        "div",
+        { class: "overlay", id: "overlay-dice" },
+        el(
+          "div",
+          { class: "modal-card" },
+          el("p", { class: "kicker", text: "陸上／短途" }),
+          el("h2", { text: ov.usedCard ? "擲骰 + 加步卡" : "擲骰" }),
+          el("div", { class: "dice-face", text: String(ov.dice) }),
+          el("p", { class: "lead", text: "今次可以行 " + ov.steps + " 步。請喺地圖揀相連嘅地點。" })
+        )
+      );
     }
-    state.currentId = id;
-    state.stampReady = false;
-    state.revisiting = false;
-    state.screen = "fly";
-    persist();
-    render();
-    sfx("whoosh");
-    var wait = reduceMotion ? 200 : 1100;
-    window.setTimeout(function () {
-      if (state.currentId !== id) return;
-      collect(id);
-      state.screen = "arrive";
-      state.stampReady = false;
-      render();
-      window.setTimeout(function () {
-        state.stampReady = true;
-        var stage = document.getElementById("seal-stage");
-        var btn = document.getElementById("btn-continue");
-        if (stage) {
-          stage.innerHTML = "";
-          stage.appendChild(sealEl(tour, true, false));
+
+    if (ov.kind === "use-step") {
+      return el(
+        "div",
+        { class: "overlay", id: "overlay-step" },
+        el(
+          "div",
+          { class: "modal-card" },
+          el("p", { class: "kicker", text: "旅遊體驗卡" }),
+          el("h2", { text: "要用加步卡嗎？" }),
+          el("p", { class: "lead", text: "使用之後，今次擲骰步數會 +2。" }),
+          el(
+            "div",
+            { class: "btn-row" },
+            el("button", { class: "btn btn-primary", type: "button", onClick: function () { sfx("tap"); doRoll(true); } }, "使用加步卡"),
+            el("button", { class: "btn btn-ghost", type: "button", onClick: function () { sfx("tap"); doRoll(false); } }, "唔使用")
+          )
+        )
+      );
+    }
+
+    if (ov.kind === "fly-pick") {
+      dest = el("div", { class: "dest-list" });
+      var dests = ENGINE.airNeighbors(p.node);
+      var i, n, tours, label;
+      for (i = 0; i < dests.length; i++) {
+        n = ENGINE.nodeById(dests[i]);
+        if (!n) continue;
+        tours = toursFor(n);
+        label = n.name + (n.optional ? "（加碼）" : "");
+        dest.appendChild(
+          el(
+            "div",
+            { class: "dest-btn", style: { cursor: "default" } },
+            el("div", { text: label }),
+            tours[0] ? el("small", { text: tours[0].officialName }) : null,
+            el(
+              "div",
+              { class: "btn-row" },
+              p.tickets > 0
+                ? el(
+                    "button",
+                    {
+                      class: "btn btn-primary",
+                      type: "button",
+                      onClick: (function (id) {
+                        return function () { onFlyTo(id, "ticket"); };
+                      })(n.id)
+                    },
+                    "用機票飛"
+                  )
+                : null,
+              p.fund >= C.FLIGHT_COST
+                ? el(
+                    "button",
+                    {
+                      class: "btn btn-ghost",
+                      type: "button",
+                      onClick: (function (id) {
+                        return function () { onFlyTo(id, "fund"); };
+                      })(n.id)
+                    },
+                    "付 " + C.FLIGHT_COST + " 元"
+                  )
+                : el("small", { text: "基金不足，未能付款起飛" })
+            )
+          )
+        );
+      }
+      return el(
+        "div",
+        { class: "overlay", id: "overlay-flypick" },
+        el(
+          "div",
+          { class: "modal-card" },
+          el("p", { class: "kicker", text: "長途航班" }),
+          el("h2", { text: "飛去邊度？" }),
+          el("p", { class: "meta", text: "可以由國際機場格，付 " + C.FLIGHT_COST + " 元或消耗機票卡，直飛相連機場。" }),
+          dest,
+          el(
+            "div",
+            { class: "btn-row" },
+            el("button", { class: "btn btn-ghost", type: "button", onClick: function () { state.overlay = null; render(); } }, "返回")
+          )
+        )
+      );
+    }
+
+    if (ov.kind === "fly") {
+      dest = ENGINE.nodeById(ov.destId);
+      return el(
+        "div",
+        { class: "overlay overlay-fly", id: "overlay-fly" },
+        planeSvg(),
+        el(
+          "div",
+          { class: "fly-banner" },
+          el("p", { class: "kicker", text: ov.emergency ? "緊急回港" : "長途航班" }),
+          el("h2", { text: "飛往　" + (dest ? dest.name : "") })
+        )
+      );
+    }
+
+    if (ov.kind === "city") {
+      node = ENGINE.nodeById(ov.pending.nodeId);
+      cost = ENGINE.checkinCost(g, node);
+      canPay = p.fund >= cost && node && node.region && !p.checkedIn[node.id] || (p.fund >= cost && node && node.region);
+      if (node && p.checkedIn[node.id]) canPay = false;
+      var alreadyStamp = node && node.region && p.stamps[node.region];
+      var year = (toursFor(node)[0] && toursFor(node)[0].year) || "";
+      return el(
+        "div",
+        { class: "overlay", id: "overlay-city" },
+        el(
+          "div",
+          { class: "modal-card" },
+          el("p", { class: "kicker", text: alreadyStamp ? "特色城市（呢區已有印章）" : "特色城市　深度遊打卡" }),
+          el("h2", { text: node.name }),
+          node.region ? el("p", { class: "meta", text: "地區：" + regionName(node.region) + (node.optional ? "（加碼地區）" : "") }) : null,
+          officialBlock(node),
+          el(
+            "div",
+            { class: "seal-stage" },
+            el(
+              "div",
+              { class: "seal pre-inked", "aria-hidden": "true" },
+              el("div", { class: "seal-school", text: "萬鈞伯裘" }),
+              el("div", { class: "seal-city", text: node.stampLabel || node.short }),
+              el("div", { class: "seal-year", text: String(year) })
+            )
+          ),
+          p.checkedIn[node.id]
+            ? el("p", { class: "lead", text: "你已經喺呢度打過卡喇，可以繼續旅程。" })
+            : el("p", { class: "lead", text: "深度遊打卡要花 " + cost + " 元" + (g.peakRegion === node.region ? "（旺季加倍）" : "") + "。基金不足可以只係停靠。" }),
+          el(
+            "div",
+            { class: "btn-row" },
+            !p.checkedIn[node.id] && p.fund >= cost
+              ? el(
+                  "button",
+                  {
+                    class: "btn btn-primary",
+                    type: "button",
+                    id: "btn-checkin",
+                    onClick: function () {
+                      var res = ENGINE.resolveCity(g, true);
+                      if (res.ok && res.stamped) sfx("stamp");
+                      else if (res.ok) sfx("ok");
+                      handleResult(res);
+                    }
+                  },
+                  "深度遊打卡（" + cost + " 元）"
+                )
+              : null,
+            el(
+              "button",
+              {
+                class: "btn btn-ghost",
+                type: "button",
+                id: "btn-skip-city",
+                onClick: function () {
+                  sfx("tap");
+                  handleResult(ENGINE.resolveCity(g, false));
+                }
+              },
+              p.checkedIn[node.id] ? "繼續" : "只係停靠"
+            )
+          )
+        )
+      );
+    }
+
+    if (ov.kind === "food") {
+      return el(
+        "div",
+        { class: "overlay", id: "overlay-food" },
+        el(
+          "div",
+          { class: "modal-card" },
+          el("p", { class: "kicker", text: "美食／文化體驗" }),
+          el("h2", { text: ENGINE.nodeById(ov.pending.nodeId).name }),
+          el("p", { class: "lead", text: "花 " + C.FOOD_COST + " 元，即刻獲得一張旅遊體驗卡（加步卡或準時卡）。" }),
+          el(
+            "div",
+            { class: "btn-row" },
+            p.fund >= C.FOOD_COST
+              ? el(
+                  "button",
+                  {
+                    class: "btn btn-primary",
+                    type: "button",
+                    onClick: function () {
+                      sfx("ok");
+                      handleResult(ENGINE.resolveFood(g, true));
+                    }
+                  },
+                  "體驗（" + C.FOOD_COST + " 元）"
+                )
+              : null,
+            el(
+              "button",
+              {
+                class: "btn btn-ghost",
+                type: "button",
+                onClick: function () {
+                  sfx("tap");
+                  handleResult(ENGINE.resolveFood(g, false));
+                }
+              },
+              "今次唔體驗"
+            )
+          )
+        )
+      );
+    }
+
+    if (ov.kind === "quiz") {
+      quiz = ENGINE.quizById(ov.pending.quizId);
+      var choices = el("div", { class: "choices" });
+      var opts = ov.pending.options || (quiz ? quiz.options : []);
+      var locked = !!state.feedback;
+      opts.forEach(function (opt) {
+        var cls = "choice-btn";
+        if (state.feedback && state.feedback.type === "quiz") {
+          if (opt === state.feedback.answer) cls += " is-right";
+          else if (opt === state.feedback.picked && !state.feedback.correct) cls += " is-wrong";
         }
-        if (btn) btn.disabled = false;
-        sfx("stamp");
-      }, reduceMotion ? 40 : 180);
-    }, wait);
-  }
-
-  function handlePinOrCard(idOrIds) {
-    var ids = Array.isArray(idOrIds) ? idOrIds : String(idOrIds).split(",");
-    var tours = ids.map(findTour).filter(Boolean);
-    if (tours.length === 0) return;
-    if (tours.length === 1) {
-      sfx("tap");
-      startFly(tours[0].id);
-      return;
+        choices.appendChild(
+          el(
+            "button",
+            {
+              class: cls,
+              type: "button",
+              disabled: locked ? true : null,
+              onClick: function () {
+                if (state.feedback) return;
+                clearQuizTimer();
+                var res = ENGINE.resolveQuiz(g, opt, false);
+                state.feedback = { type: "quiz", picked: opt, correct: res.correct, answer: res.answer, hint: res.hint };
+                sfx(res.correct ? "ok" : "bad");
+                render();
+                setTimeout(function () {
+                  state.feedback = null;
+                  handleResult(res);
+                }, res.correct ? 900 : 1200);
+              }
+            },
+            opt
+          )
+        );
+      });
+      return el(
+        "div",
+        { class: "overlay", id: "overlay-quiz" },
+        el(
+          "div",
+          { class: "modal-card" },
+          el("p", { class: "kicker", text: "文化問答　限時 " + C.QUIZ_SECONDS + " 秒" }),
+          el("h2", { text: "官方行程小問題" }),
+          el("div", { class: "timer-bar" }, el("span", { id: "quiz-timer-fill", style: { width: quizTimerPct() + "%" } })),
+          el("p", { class: "quiz-q", text: quiz ? quiz.q : "" }),
+          choices,
+          state.feedback
+            ? el("p", {
+                class: "quiz-hint" + (state.feedback.correct ? " is-ok" : ""),
+                text: state.feedback.correct
+                  ? "答啱喇！旅遊基金 +" + C.QUIZ_REWARD + " 元。"
+                  : (state.feedback.timedOut ? "時間到。" : "今次唔得分。") + " " + (state.feedback.hint || "")
+              })
+            : null
+        )
+      );
     }
-    var open = tours.filter(function (t) { return !isCollected(t.id); });
-    if (open.length === 1) {
-      sfx("tap");
-      startFly(open[0].id);
-      return;
+
+    if (ov.kind === "event") {
+      ev = ENGINE.eventById(ov.pending.eventId);
+      var btns = el("div", { class: "btn-row" });
+      if (ev && ev.id === "delay") {
+        if (p.experience.indexOf("nodelay") >= 0) {
+          btns.appendChild(
+            el("button", { class: "btn btn-primary", type: "button", onClick: function () { sfx("ok"); handleResult(ENGINE.resolveEvent(g, "card")); } }, "使用準時卡")
+          );
+        }
+        if (p.fund >= C.DELAY_COST) {
+          btns.appendChild(
+            el("button", { class: "btn btn-ghost", type: "button", onClick: function () { sfx("tap"); handleResult(ENGINE.resolveEvent(g, "pay")); } }, "付 " + C.DELAY_COST + " 元恢復")
+          );
+        }
+        btns.appendChild(
+          el("button", { class: "btn btn-ghost", type: "button", onClick: function () { sfx("tap"); handleResult(ENGINE.resolveEvent(g, "wait")); } }, "停一回合")
+        );
+      } else if (ev && ev.freeSwap) {
+        p.missions.forEach(function (mid, idx) {
+          var m = ENGINE.missionById(mid);
+          btns.appendChild(
+            el(
+              "button",
+              {
+                class: "btn btn-ghost",
+                type: "button",
+                onClick: (function (i) {
+                  return function () { sfx("ok"); handleResult(ENGINE.resolveEvent(g, i)); };
+                })(idx)
+              },
+              "更換「" + (m ? m.title : mid) + "」"
+            )
+          );
+        });
+        btns.appendChild(
+          el("button", { class: "btn btn-primary", type: "button", onClick: function () { sfx("tap"); handleResult(ENGINE.resolveEvent(g, "skip")); } }, "唔更換")
+        );
+      } else {
+        btns.appendChild(
+          el("button", { class: "btn btn-primary", type: "button", onClick: function () { sfx("ok"); handleResult(ENGINE.resolveEvent(g, "ok")); } }, "知道喇")
+        );
+      }
+      return el(
+        "div",
+        { class: "overlay", id: "overlay-event" },
+        el(
+          "div",
+          { class: "modal-card" },
+          el("p", { class: "kicker", text: "突發事件" }),
+          el("h2", { text: ev ? ev.title : "旅遊見聞" }),
+          el("p", { class: "lead", text: ev ? ev.text : "" }),
+          btns
+        )
+      );
     }
-    sfx("tap");
-    state.pickerIds = tours.map(function (t) { return t.id; });
-    state.screen = "picker";
-    render();
+
+    if (ov.kind === "airport") {
+      node = ENGINE.nodeById(ov.pending.nodeId);
+      var swapBox = el("div", { class: "dest-list" });
+      if (p.fund >= C.SWAP_COST) {
+        p.missions.forEach(function (mid, idx) {
+          var m = ENGINE.missionById(mid);
+          swapBox.appendChild(
+            el(
+              "button",
+              {
+                class: "dest-btn",
+                type: "button",
+                onClick: (function (i) {
+                  return function () { sfx("ok"); handleResult(ENGINE.resolveAirport(g, { swap: i })); };
+                })(idx)
+              },
+              "花 " + C.SWAP_COST + " 元更換「" + (m ? m.title : mid) + "」"
+            )
+          );
+        });
+      }
+      return el(
+        "div",
+        { class: "overlay", id: "overlay-airport" },
+        el(
+          "div",
+          { class: "modal-card" },
+          el("p", { class: "kicker", text: node && node.airport ? "國際機場" : "轉運站" }),
+          el("h2", { text: node ? node.name : "轉運" }),
+          el("p", { class: "lead", text: node && node.airport ? "下一回合可以由呢度坐長途航班。亦可以花 " + C.SWAP_COST + " 元更換一張任務卡。" : "可以花 " + C.SWAP_COST + " 元更換一張任務卡。" }),
+          p.fund >= C.SWAP_COST ? swapBox : el("p", { class: "meta", text: "基金不足，未能更換任務卡。" }),
+          el(
+            "div",
+            { class: "btn-row" },
+            el("button", { class: "btn btn-primary", type: "button", onClick: function () { sfx("tap"); handleResult(ENGINE.resolveAirport(g, {})); } }, "繼續")
+          )
+        )
+      );
+    }
+
+    if (ov.kind === "photo") {
+      node = ENGINE.nodeById(ov.pending.nodeId);
+      return el(
+        "div",
+        { class: "overlay", id: "overlay-photo" },
+        el(
+          "div",
+          { class: "modal-card" },
+          el("p", { class: "kicker", text: "同行旅伴紅利" }),
+          el("h2", { text: "合照留念？" }),
+          el("p", { class: "lead", text: "兩位旅客都喺「" + (node ? node.name : "") + "」。合照一次，各得 " + C.PHOTO_BONUS + " 元。" }),
+          el(
+            "div",
+            { class: "btn-row" },
+            el("button", { class: "btn btn-primary", type: "button", onClick: function () { sfx("ok"); handleResult(ENGINE.resolvePhoto(g, true)); } }, "合照留念"),
+            el("button", { class: "btn btn-ghost", type: "button", onClick: function () { sfx("tap"); handleResult(ENGINE.resolvePhoto(g, false)); } }, "今次唔合照")
+          )
+        )
+      );
+    }
+
+    if (ov.kind === "delay") {
+      return el(
+        "div",
+        { class: "overlay", id: "overlay-delay" },
+        el(
+          "div",
+          { class: "modal-card" },
+          el("p", { class: "kicker", text: "行李延誤" }),
+          el("h2", { text: "呢回合受延誤影響" }),
+          el("p", { class: "lead", text: "可以付 " + C.DELAY_COST + " 元即刻出發、使用準時卡，或者跳過呢一回合。" }),
+          el(
+            "div",
+            { class: "btn-row" },
+            p.experience.indexOf("nodelay") >= 0
+              ? el("button", { class: "btn btn-primary", type: "button", onClick: function () { sfx("ok"); handleResult(ENGINE.resolveDelay(g, "card")); } }, "使用準時卡")
+              : null,
+            p.fund >= C.DELAY_COST
+              ? el("button", { class: "btn btn-ghost", type: "button", onClick: function () { sfx("tap"); handleResult(ENGINE.resolveDelay(g, "pay")); } }, "付 " + C.DELAY_COST + " 元")
+              : null,
+            el("button", { class: "btn btn-ghost", type: "button", onClick: function () { sfx("tap"); handleResult(ENGINE.resolveDelay(g, "skip")); } }, "跳過呢回合")
+          )
+        )
+      );
+    }
+
+    return null;
   }
 
-  function replay() {
-    state.screen = "home";
-    state.mode = "main";
-    state.collected = { main: [], it: [] };
-    state.quizzesDone = [];
-    state.currentId = null;
-    state.pickerIds = null;
-    state.pendingQuiz = null;
-    state.stampReady = false;
-    state.revisiting = false;
-    persist();
-    render();
-  }
-
-  function completeKind() {
-    if (allMainDone() && allItDone()) return "both";
-    if (state.mode === "it" && allItDone()) return "it";
-    return "main";
+  function renderComplete() {
+    var game = state.game;
+    var board = ENGINE.scoreboard(game);
+    var confetti = el("div", { class: "confetti", "aria-hidden": "true" });
+    var i;
+    if (!reduceMotion) {
+      for (i = 0; i < 18; i++) {
+        confetti.appendChild(
+          el("i", {
+            style: {
+              left: 6 + i * 5 + "%",
+              background: i % 3 === 0 ? "#ffd700" : i % 3 === 1 ? "#f7f0dc" : "#6fd0d6",
+              animationDelay: (i % 7) * 0.12 + "s"
+            }
+          })
+        );
+      }
+    }
+    var title = "旅程結算";
+    if (game.endReason === "return") title = "成功返回香港！";
+    else if (game.endReason === "rounds") title = "八個回合完成！";
+    var scores = el("div", { class: "score-grid" });
+    board.players.forEach(function (s) {
+      var win = game.playerCount === 2 && !board.tie && board.winner === s.id;
+      scores.appendChild(
+        el(
+          "div",
+          { class: "score-card" + (win ? " is-win" : "") },
+          el("h3", { text: s.name + (win ? "　勝出！" : board.tie && game.playerCount === 2 ? "　平手" : "") }),
+          el("div", { class: "total", text: s.total + " 分" }),
+          game.playerCount === 1 ? el("div", { class: "rating-name", text: s.rating.name }) : null,
+          game.playerCount === 1 ? el("p", { class: "meta", text: s.rating.text }) : null,
+          el(
+            "ul",
+            {},
+            el("li", { text: "地區印章 " + s.stampCount + " 個　" + s.stamps + " 分" }),
+            el("li", { text: "完成任務 " + s.missionCount + " 張　" + s.missions + " 分" }),
+            el("li", { text: "剩餘基金 " + s.fundLeft + " 元　" + s.fund + " 分" })
+          )
+        )
+      );
+    });
+    return el(
+      "section",
+      { class: "screen overlay complete-wrap", id: "screen-complete", "aria-label": "結算畫面" },
+      confetti,
+      el(
+        "div",
+        { class: "modal-card complete-card" },
+        el("img", { class: "complete-logo", src: "./assets/school-logo.png", width: "72", height: "62", alt: "萬鈞伯裘書院校徽" }),
+        el("p", { class: "kicker", text: DATA.event }),
+        el("h2", { class: "congrats", text: title }),
+        el("p", { class: "lead", text: game.playerCount === 1 ? "睇下你今轉嘅分數同評級啦！" : (board.tie ? "兩位旅客分數相同，都好叻！" : "最高分者勝出。") }),
+        scores,
+        el(
+          "div",
+          { class: "booth-callout" },
+          "請帶住呢個畫面，去 1 樓 D-EXPO 第 24 號攤位「環球自主學習計劃」，請老師蓋一個實體印。",
+          el("small", { text: "下一位小朋友開始前，請職員撳「再玩一次」。" })
+        ),
+        el(
+          "div",
+          { class: "btn-row" },
+          el("button", { class: "btn btn-primary", type: "button", id: "btn-replay", onClick: replay }, "再玩一次")
+        )
+      )
+    );
   }
 
   function render() {
-    var root = el("div", { class: "app-root" }, el("div", { class: "bg-stars", "aria-hidden": "true" }));
-    if (state.screen === "home") {
-      root.appendChild(renderHome());
-    } else if (state.screen === "complete") {
-      root.appendChild(renderBoard());
-      root.appendChild(renderComplete(completeKind()));
-    } else {
-      root.appendChild(renderBoard());
-      if (state.screen === "fly" && state.currentId) {
-        root.appendChild(renderFly(findTour(state.currentId)));
-      } else if (state.screen === "arrive" && state.currentId) {
-        root.appendChild(renderArrival(findTour(state.currentId), !!state.revisiting));
-      } else if (state.screen === "picker" && state.pickerIds) {
-        root.appendChild(renderPicker(state.pickerIds.map(findTour).filter(Boolean)));
-      } else if (state.screen === "quiz" && state.pendingQuiz) {
-        root.appendChild(renderQuiz(state.pendingQuiz, state.pendingQuiz.quiz));
-      }
-    }
+    var root = el("div", { class: "app-root" });
+    root.appendChild(el("div", { class: "bg-stars", "aria-hidden": "true" }));
+    if (state.screen === "home") root.appendChild(renderHome());
+    else if (state.screen === "complete") root.appendChild(renderComplete());
+    else root.appendChild(renderPlay());
+    var overlay = renderOverlay();
+    if (overlay && state.screen === "play") root.appendChild(overlay);
+    if (state.toast) root.appendChild(el("div", { class: "toast", text: state.toast }));
     root.appendChild(muteButton());
     appEl.innerHTML = "";
     appEl.appendChild(root);
-    bindEvents();
   }
 
-  function bindEvents() {
-    var start = document.getElementById("btn-start");
-    if (start) {
-      start.addEventListener("click", function () {
-        sfx("tap");
-        ensureAudio();
-        state.screen = "board";
-        state.mode = state.mode || "main";
-        persist();
-        render();
-      });
+  function applyShot(name) {
+    reduceMotion = true;
+    document.documentElement.classList.add("reduce-motion");
+    if (name === "home") {
+      state.screen = "home";
+      state.game = null;
+      render();
+      return;
     }
-
-    var grid = document.getElementById("card-grid");
-    if (grid) {
-      grid.addEventListener("click", function (ev) {
-        var card = ev.target.closest("[data-id]");
-        if (!card) return;
-        handlePinOrCard(card.getAttribute("data-id"));
-      });
+    var game;
+    if (name === "play" || name === "dice" || name === "move") {
+      game = ENGINE.createGame({ playerCount: 2, rng: function () { return 0.15; } });
+      game.players[0].node = "shenzhen";
+      game.players[0].visited.shenzhen = true;
+      game.players[0].fund = 800;
+      game.players[1].node = "hongkong";
+      game.current = 0;
+      game.phase = "turn-start";
+      state.game = game;
+      state.screen = "play";
+      if (name === "dice" || name === "move") {
+        var rolled = ENGINE.beginLandMove(game, false);
+        state.overlay = name === "dice" ? { kind: "dice", dice: rolled.dice, steps: rolled.steps, usedCard: false } : null;
+      }
+      render();
+      return;
     }
-    var map = document.getElementById("map-panel");
-    if (map) {
-      map.addEventListener("click", function (ev) {
-        var pin = ev.target.closest("[data-pin]");
-        if (!pin) return;
-        handlePinOrCard(pin.getAttribute("data-pin").split(","));
-      });
+    if (name === "stamp") {
+      game = ENGINE.createGame({ playerCount: 1, rng: function () { return 0.2; } });
+      game.players[0].node = "shanghai";
+      game.players[0].visited.shanghai = true;
+      game.phase = "event";
+      game.pending = { type: "city", nodeId: "shanghai" };
+      game.queue = [];
+      state.game = game;
+      state.screen = "play";
+      state.overlay = { kind: "city", pending: game.pending };
+      render();
+      return;
     }
-
-    var cont = document.getElementById("btn-continue");
-    if (cont) {
-      cont.addEventListener("click", function () {
-        if (cont.disabled) return;
-        sfx("tap");
-        afterStampContinue(findTour(state.currentId));
-      });
+    if (name === "mission") {
+      game = ENGINE.createGame({ playerCount: 1, rng: function () { return 0.2; } });
+      game.players[0].node = "shenzhen";
+      game.players[0].visited.shenzhen = true;
+      game.players[0].stamps.south = true;
+      game.players[0].checkedIn.shenzhen = true;
+      game.phase = "turn-start";
+      state.game = game;
+      state.screen = "play";
+      state.toast = "完成任務：「深滬聯線」+15分";
+      render();
+      return;
     }
-
-    var picker = document.getElementById("picker-card");
-    if (picker) {
-      picker.addEventListener("click", function (ev) {
-        var back = ev.target.closest("#btn-picker-back");
-        if (back) {
-          state.screen = "board";
-          state.pickerIds = null;
-          render();
-          return;
-        }
-        var choice = ev.target.closest("[data-id]");
-        if (!choice) return;
-        startFly(choice.getAttribute("data-id"));
-      });
-    }
-
-    var quiz = document.getElementById("overlay-quiz");
-    if (quiz) {
-      quiz.addEventListener("click", function (ev) {
-        var ok = ev.target.closest("#btn-quiz-ok");
-        if (ok) {
-          sfx("tap");
-          if (state.pendingQuiz && state.quizzesDone.indexOf(state.pendingQuiz.id) < 0) {
-            state.quizzesDone.push(state.pendingQuiz.id);
-          }
-          state.pendingQuiz = null;
-          state.lastChoice = null;
-          state.quizWrong = false;
-          persist();
-          goBoardOrComplete();
-          return;
-        }
-        var choice = ev.target.closest("[data-choice]");
-        if (!choice || ev.target.closest("#btn-quiz-ok")) return;
-        if (state.lastChoice && state.lastChoice === state.pendingQuiz.quiz.answer) return;
-        var val = choice.getAttribute("data-choice");
-        var quizObj = state.pendingQuiz.quiz;
-        state.lastChoice = val;
-        if (val === quizObj.answer) {
-          state.quizWrong = false;
-          sfx("ok");
-        } else {
-          state.quizWrong = true;
-          sfx("hint");
-        }
-        render();
-      });
-    }
-
-    var bonus = document.getElementById("btn-bonus");
-    if (bonus) {
-      bonus.addEventListener("click", function () {
-        sfx("tap");
-        state.mode = "it";
-        state.screen = "board";
-        persist();
-        render();
-      });
-    }
-    var replayBtn = document.getElementById("btn-replay");
-    if (replayBtn) {
-      replayBtn.addEventListener("click", function () {
-        sfx("tap");
-        replay();
-      });
+    if (name === "complete") {
+      game = ENGINE.createGame({ playerCount: 1, rng: function () { return 0.2; } });
+      game.players[0].stamps = { south: true, japan: true, uk: true };
+      game.players[0].checkedIn = { shenzhen: true, nagoya: true, uk: true };
+      game.players[0].completedMissions = [
+        { id: "first-checkin", points: 15, peakBonus: 0 },
+        { id: "use-air", points: 20, peakBonus: 0 },
+        { id: "jp-uk", points: 30, peakBonus: 0 }
+      ];
+      game.players[0].fund = 400;
+      game.players[0].node = "hongkong";
+      game.over = true;
+      game.endReason = "return";
+      game.phase = "gameover";
+      state.game = game;
+      state.screen = "complete";
+      state.overlay = null;
+      render();
     }
   }
 
-  /* Public test hooks for screenshots / stall QA */
-  window.MKPC_GAME = {
+  function init() {
+    var params = new URLSearchParams(window.location.search || "");
+    var shot = params.get("shot");
+    if (shot) {
+      applyShot(shot);
+      return;
+    }
+    var saved = restoreGame();
+    if (saved && saved.game && saved.game.over) {
+      state.game = saved.game;
+      state.screen = "complete";
+    } else {
+      state.screen = "home";
+    }
+    render();
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js").catch(function () {});
+    }
+  }
+
+  window.MKPC_APP = {
+    startNewGame: startNewGame,
+    render: render,
     getState: function () { return state; },
-    start: function () {
-      state.screen = "board";
-      persist();
-      render();
-    },
-    go: startFly,
-    collectAllMain: function () {
-      DATA.main.forEach(function (t) { collect(t.id); });
-      state.mode = "main";
-      state.screen = "complete";
-      persist();
-      render();
-    },
-    collectAll: function () {
-      DATA.main.forEach(function (t) { collect(t.id); });
-      DATA.it.forEach(function (t) { collect(t.id); });
-      state.mode = "it";
-      state.screen = "complete";
-      persist();
-      render();
-    },
-    showQuiz: function (id) {
-      var t = findTour(id || "nagoya");
-      state.pendingQuiz = t;
-      state.quizWrong = false;
-      state.lastChoice = null;
-      state.screen = "quiz";
-      render();
-    },
-    showArrive: function (id, inked) {
-      var t = findTour(id || "nagoya");
-      state.currentId = t.id;
-      if (inked !== false) collect(t.id);
-      state.stampReady = inked !== false;
-      state.screen = "arrive";
-      render();
-    },
-    setMuted: function (m) {
-      state.muted = !!m;
-      persist();
-      render();
-    },
-    replay: replay,
-    render: render
+    handleResult: handleResult,
+    showOverlay: function (ov) { state.overlay = ov; render(); },
+    replay: replay
   };
 
-  function registerSw() {
-    if (!("serviceWorker" in navigator)) return;
-    navigator.serviceWorker.register("./sw.js").catch(function () {});
-  }
-
-  render();
-  registerSw();
+  init();
 })();

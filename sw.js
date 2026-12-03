@@ -1,10 +1,12 @@
-const CACHE = "openday-exchange-2026-v1";
+const CACHE = "openday-exchange-2026-v2-boardgame";
 const ASSETS = [
   "./",
   "./index.html",
   "./css/style.css",
   "./js/app.js",
   "./js/tours.js",
+  "./js/board.js",
+  "./js/engine.js",
   "./manifest.webmanifest",
   "./assets/school-logo.png",
   "./icons/icon-192.png",
